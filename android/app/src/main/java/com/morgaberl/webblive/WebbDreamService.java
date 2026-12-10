@@ -35,11 +35,12 @@ public class WebbDreamService extends DreamService {
     private final Handler handler =
         new Handler(Looper.getMainLooper());
 
-    private ExecutorService executor;
+    private ExecutorService executor, weatherExecutor;
     private FrameLayout root;
-    private ImageView image;
+    private ImageView image, nextImage;
+    private boolean firstPhoto = true;
     private TextView clock, date, temperature, city;
-    private TextView title, credits;
+    private TextView title, credits, publication;
 
     private JSONArray catalog;
     private final Random random = new Random();
@@ -65,6 +66,14 @@ public class WebbDreamService extends DreamService {
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
 
         root.addView(image, new FrameLayout.LayoutParams(
+            -1, -1
+        ));
+
+        nextImage = new ImageView(this);
+        nextImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        nextImage.setAlpha(0f);
+
+        root.addView(nextImage, new FrameLayout.LayoutParams(
             -1, -1
         ));
 
@@ -94,9 +103,11 @@ public class WebbDreamService extends DreamService {
         LinearLayout bottomLeft = group();
 
         title = text(25);
+        publication = text(16);
         credits = text(13);
 
         bottomLeft.addView(title);
+        bottomLeft.addView(publication);
         bottomLeft.addView(credits);
 
         place(bottomLeft, Gravity.BOTTOM | Gravity.LEFT);
@@ -146,7 +157,9 @@ public class WebbDreamService extends DreamService {
         super.onDreamingStarted();
 
         running = true;
+        firstPhoto = true;
         executor = Executors.newSingleThreadExecutor();
+        weatherExecutor = Executors.newSingleThreadExecutor();
 
         handler.post(clockTask);
         handler.post(photoTask);
@@ -191,6 +204,7 @@ public class WebbDreamService extends DreamService {
                     String url = item.getString("url_img");
                     String name = item.optString("title");
                     String author = item.optString("author");
+                    String published = formatPublication(item.optString("published"));
 
                     Bitmap bitmap = downloadImage(url);
 
@@ -199,18 +213,34 @@ public class WebbDreamService extends DreamService {
                     handler.post(() -> {
                         if (!running) return;
 
-                        image.animate().alpha(0f)
-                            .setDuration(1000)
+                        if (firstPhoto) {
+                            image.setImageBitmap(bitmap);
+                            image.setAlpha(1f);
+                            title.setText(name);
+                            publication.setText(published);
+                            credits.setText(author);
+                            firstPhoto = false;
+                            return;
+                        }
+
+                        nextImage.setImageBitmap(bitmap);
+                        nextImage.setAlpha(0f);
+
+                        nextImage.animate()
+                            .alpha(1f)
+                            .setDuration(3000)
                             .withEndAction(() -> {
                                 if (!running) return;
 
                                 image.setImageBitmap(bitmap);
-                                title.setText(name);
-                                credits.setText(author);
+                                image.setAlpha(1f);
 
-                                image.animate().alpha(1f)
-                                    .setDuration(1000)
-                                    .start();
+                                nextImage.setAlpha(0f);
+                                nextImage.setImageDrawable(null);
+
+                                title.setText(name);
+                                publication.setText(published);
+                                credits.setText(author);
                             }).start();
                     });
 
@@ -228,33 +258,13 @@ public class WebbDreamService extends DreamService {
         public void run() {
             if (!running) return;
 
-            executor.execute(() -> {
-                try {
-                    JSONObject location = new JSONObject(
-                        fetch("https://ipapi.co/json/")
-                    );
-
-                    latitude = location.optDouble(
-                        "latitude", latitude
-                    );
-
-                    longitude = location.optDouble(
-                        "longitude", longitude
-                    );
-
-                    cityName = location.optString(
-                        "city", cityName
-                    );
-
-                } catch (Exception ignored) {
-                }
-
+            weatherExecutor.execute(() -> {
                 try {
                     String url =
                         "https://api.open-meteo.com/v1/forecast"
                         + "?latitude=" + latitude
                         + "&longitude=" + longitude
-                        + "&current=temperature_2m";
+                        + "&current=temperature_2m,weather_code,is_day";
 
                     JSONObject weather = new JSONObject(fetch(url));
 
@@ -262,10 +272,15 @@ public class WebbDreamService extends DreamService {
                         .getJSONObject("current")
                         .getDouble("temperature_2m");
 
+                    JSONObject current = weather.getJSONObject("current");
+                    int code = current.optInt("weather_code", -1);
+                    boolean day = current.optInt("is_day", 1) == 1;
+                    String symbol = weatherSymbol(code, day);
+
                     handler.post(() -> {
                         if (!running) return;
                         temperature.setText(
-                            Math.round(value) + "°"
+                            symbol + "  " + Math.round(value) + "°"
                         );
                         city.setText(cityName);
                     });
@@ -278,6 +293,41 @@ public class WebbDreamService extends DreamService {
             handler.postDelayed(this, 900000);
         }
     };
+
+
+
+    private String weatherSymbol(int code, boolean day) {
+        if (code == 0) return day ? "☀︎" : "☾";
+        if (code == 1 || code == 2) return "⛅︎";
+        if (code == 3) return "☁︎";
+        if (code == 45 || code == 48) return "≋";
+        if (code >= 95) return "ϟ";
+        if ((code >= 71 && code <= 77) ||
+            code == 85 || code == 86) return "❄︎";
+        if (code >= 51 && code <= 82) return "☂︎";
+        return "";
+    }
+
+    private String formatPublication(String value) {
+        if (value == null || value.isEmpty()) return "";
+
+        try {
+            SimpleDateFormat input = new SimpleDateFormat(
+                "yyyy-MM-dd", Locale.US
+            );
+            input.setLenient(false);
+
+            Date published = input.parse(value);
+
+            return "Publicada el " + new SimpleDateFormat(
+                "d 'de' MMMM 'de' yyyy",
+                new Locale("es", "ES")
+            ).format(published);
+
+        } catch (Exception e) {
+            return "";
+        }
+    }
 
     private HttpURLConnection connect(String address)
         throws Exception {
@@ -315,18 +365,56 @@ public class WebbDreamService extends DreamService {
         }
     }
 
+
     private Bitmap downloadImage(String address)
         throws Exception {
 
         HttpURLConnection connection = connect(address);
 
-        try (InputStream input = connection.getInputStream()) {
+        try (InputStream input = connection.getInputStream();
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+
+            byte[] buffer = new byte[16384];
+            int count;
+
+            while ((count = input.read(buffer)) != -1) {
+                if (output.size() + count > 32 * 1024 * 1024) {
+                    throw new java.io.IOException("Image too large");
+                }
+                output.write(buffer, 0, count);
+            }
+
+            byte[] data = output.toByteArray();
+
             BitmapFactory.Options options =
                 new BitmapFactory.Options();
 
-            options.inPreferredConfig = Bitmap.Config.RGB_565;
+            options.inJustDecodeBounds = true;
 
-            return BitmapFactory.decodeStream(input, null, options);
+            BitmapFactory.decodeByteArray(
+                data, 0, data.length, options
+            );
+
+            if (options.outWidth <= 0 || options.outHeight <= 0) {
+                return null;
+            }
+
+            int sample = 1;
+
+            while (
+                options.outWidth / sample > 3840 ||
+                options.outHeight / sample > 3840
+            ) {
+                sample *= 2;
+            }
+
+            options.inJustDecodeBounds = false;
+            options.inSampleSize = sample;
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+
+            return BitmapFactory.decodeByteArray(
+                data, 0, data.length, options
+            );
 
         } finally {
             connection.disconnect();
@@ -339,8 +427,10 @@ public class WebbDreamService extends DreamService {
         handler.removeCallbacksAndMessages(null);
 
         if (image != null) image.animate().cancel();
+        if (nextImage != null) nextImage.animate().cancel();
 
         if (executor != null) executor.shutdownNow();
+        if (weatherExecutor != null) weatherExecutor.shutdownNow();
 
         super.onDreamingStopped();
     }
