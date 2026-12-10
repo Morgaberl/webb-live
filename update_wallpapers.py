@@ -66,7 +66,7 @@ def main():
                     "title": title,
                     "author": "ESA/Webb - see original image credits",
                     "tags": ["James Webb", category],
-                    "url_img": urljoin(BASE, image)
+                    "url_img": urljoin(BASE, image).replace("http://", "https://", 1)
                 })
 
                 print("Added:", title)
