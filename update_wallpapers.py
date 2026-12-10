@@ -1,6 +1,8 @@
 
 import json
 import re
+from html import unescape
+from datetime import datetime
 from urllib.request import Request, urlopen
 from urllib.parse import urljoin
 from html.parser import HTMLParser
@@ -33,6 +35,36 @@ def parse(url):
     parser.feed(fetch(url))
     return parser
 
+
+def clean_html(value):
+    value = re.sub(r"<br\s*/?>", " ", value, flags=re.I)
+    value = re.sub(r"<[^>]+>", "", value)
+    return " ".join(unescape(value).split())
+
+def extract_metadata(html):
+    credit = re.search(
+        r'<div\b[^>]*class="credit"[^>]*>(.*?)</div>',
+        html, re.S | re.I
+    )
+
+    date = re.search(
+        r'Release date:\s*</th>\s*<td[^>]*>(.*?)</td>',
+        html, re.S | re.I
+    )
+
+    author = clean_html(credit.group(1)) if credit else ""
+    published = clean_html(date.group(1)) if date else ""
+
+    try:
+        published = datetime.strptime(
+            published.split(",")[0].strip(),
+            "%d %B %Y"
+        ).strftime("%Y-%m-%d")
+    except ValueError:
+        published = ""
+
+    return author, published
+
 def main():
     wallpapers = []
     seen = set()
@@ -54,8 +86,14 @@ def main():
             seen.add(url)
 
             try:
-                page = parse(url)
-                image = page.meta.get("og:image", "")
+                html = fetch(url)
+                page = PageParser()
+                page.feed(html)
+                author, published = extract_metadata(html)
+                image = page.meta.get("og:image:secure_url") or page.meta.get("og:image", "")
+                large = next((link for link in page.links if "/archives/images/large/" in link), None)
+                if large:
+                    image = large
                 title = page.meta.get("og:title", "")
 
                 if not image or not title:
@@ -64,7 +102,8 @@ def main():
                 wallpapers.append({
                     "location": url,
                     "title": title,
-                    "author": "ESA/Webb - see original image credits",
+                    "author": author,
+                    "published": published,
                     "tags": ["James Webb", category],
                     "url_img": urljoin(BASE, image).replace("http://", "https://", 1)
                 })
